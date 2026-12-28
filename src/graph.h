@@ -11,8 +11,9 @@ public:
     explicit Graph(const QColor &colour, bool mini = false, QWidget *parent = nullptr);
     void add(double main, double second = -1);           // second: a dashed line, such as "send"
     void setTop(double top) { m_top = top; }              // 0 follows the highest point
-    void setLabels(const QString &left, const QString &right) { m_left = left; m_right = right; update(); }
+    void setLabels(const QString &left, const QString &right) { m_left = left; m_right = right; setProperty("label", left); update(); }
     void setTopText(std::function<QString(double)> f) { m_topText = std::move(f); }
+    void clear() { m_a.clear(); m_b.clear(); update(); }
     double top() const;
     QColor colour;
     static constexpr int POINTS = 60;

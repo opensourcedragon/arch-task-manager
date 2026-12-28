@@ -14,6 +14,11 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QMenu>
+#include <unistd.h>
+#include <cmath>
+#include <functional>
+#include <QDateTime>
+#include <QLocale>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProcess>
@@ -57,7 +62,36 @@ QList<Cell> Page::useCells(double cpu, double mem, double disk, double net, doub
 {
     const Snapshot &s = *c->snap;
     const double total = std::max(1.0, double(s.mem.value("MemTotal")));
-    return {{fmtPct(cpu), cpu, cpu / 60}, {fmtBytes(mem), mem, mem / total * 4}, {known ? fmtRate(disk) : QStringLiteral("–"), disk, disk / 60e6}, {fmtBits(net), net, net / 8e6}, {fmtPct(gpu), gpu, gpu / 80}};
+    static const Snapshot *of = nullptr; static double at = -1, all = 0, active = 0; static bool memPc = false, diskPc = false;
+    if (of != &s || at != s.uptime) {
+        of = &s; at = s.uptime; all = active = 0; for (const Proc &p : s.procs) all += p.disk; for (const Disk &d : s.disks) active = std::max(active, d.active);
+    }
+    const QSettings set; memPc = set.value("memoryPercent").toBool(); diskPc = set.value("diskPercent").toBool();
+    return {{fmtPct(cpu), cpu, cpu / 60}, {memPc ? fmtPct(100 * mem / total) : fmtBytes(mem), mem, mem / total * 4}, {!known ? QStringLiteral("–") : diskPc ? fmtPct(all > 0 ? active * disk / all : 0) : fmtRate(disk), disk, disk / 60e6}, {fmtBits(net), net, net / 8e6}, {fmtPct(gpu), gpu, gpu / 80}};
+}
+QList<Cell> Page::powerCells(const QString &key, double cpu, double gpu, double disk) const
+{
+    struct Past { double mean = 0, at = 0; }; static QHash<QString, Past> past;
+    const double score = cpu + gpu + disk / 50e6, now = c->snap->uptime;
+    if (past.size() > 6000) past.clear();
+    Past &p = past[key];
+    if (p.at == 0 || now < p.at) p = {score, now};
+    else if (now > p.at) { p.mean += (score - p.mean) * (1 - std::exp((p.at - now) / 60)); p.at = now; }
+    auto say = [](double x) { return x < 1 ? "Very low" : x < 5 ? "Low" : x < 15 ? "Moderate" : x < 40 ? "High" : "Very high"; };
+    return {{say(score), score, score / 60}, {say(p.mean), p.mean, p.mean / 60}};
+}
+void Page::useMenu(QMenu &m)
+{
+    auto *v = m.addMenu("Resource values");
+    for (const auto &[key, name] : std::initializer_list<std::pair<const char *, const char *>>{{"memoryPercent", "Memory"}, {"diskPercent", "Disk"}}) {
+        auto *w = v->addMenu(name); const bool pc = QSettings().value(key).toBool();
+        for (bool on : {true, false}) { auto *a = w->addAction(on ? "Percents" : "Values"); a->setCheckable(true); a->setChecked(on == pc); connect(a, &QAction::triggered, this, [this, k = QString(key), on] { QSettings().setValue(k, on); refresh(); }); }
+    }
+    connect(m.addAction("Expand all"), &QAction::triggered, this, [this] { table->expandAll(); });
+    connect(m.addAction("Collapse all"), &QAction::triggered, this, [this] {
+        std::function<void(const QModelIndex &)> shut = [&](const QModelIndex &up) { for (int i = 0; i < table->filter->rowCount(up); ++i) { const QModelIndex x = table->filter->index(i, 0, up); if (x.data(TableModel::RankRole).toInt() >= 0) shut(x); else table->collapse(x); } };
+        shut({});
+    });
 }
 static QString engineName(const QString &e)
 {
@@ -71,11 +105,12 @@ Row Page::procRow(const Proc &p) const
     r.icon = p.kernel ? glyph("services") : appIcon(n);
     r.cells << Cell(friendlyName(p)) << Cell(stateText(p));
     r.cells << useCells(p.cpu, p.mem, p.disk, p.net, p.gpu, p.ioKnown);
-    r.cells << Cell(engineName(p.engine)) << Cell(QString::number(p.pid), p.pid) << Cell(n) << Cell(p.cmd.join(' ').left(300));
+    r.cells << Cell(engineName(p.engine)) << Cell(QString::number(p.pid), p.pid) << Cell(n) << Cell(p.cmd.join(' ').left(300)) << Cell(QString("Process"));
+    r.cells << powerCells(r.key, p.cpu, p.gpu, p.disk);
     r.data = QVariant::fromValue(Ref{Ref::One, {p.pid}, p.pid, {}, n});
     return r;
 }
-static QList<Column> useColumns(const QString &first) { return {{"name", first, 330}, {"status", "Status", 120}, {"cpu", "CPU", 88}, {"memory", "Memory", 100}, {"disk", "Disk", 96}, {"net", "Network", 96}, {"gpu", "GPU", 78}, {"engine", "GPU engine", 100, false}, {"pid", "PID", 80, false}, {"program", "Process name", 170, false}, {"command", "Command line", 340, false}}; }
+static QList<Column> useColumns(const QString &first) { return {{"name", first, 330}, {"status", "Status", 120}, {"cpu", "CPU", 88}, {"memory", "Memory", 100}, {"disk", "Disk", 96}, {"net", "Network", 96}, {"gpu", "GPU", 78}, {"engine", "GPU engine", 100, false}, {"pid", "PID", 80, false}, {"program", "Process name", 170, false}, {"command", "Command line", 340, false}, {"type", "Type", 130, false}, {"power", "Power usage", 110, false}, {"trend", "Power usage trend", 140, false}}; }
 
 QList<Target> Page::targets(const QList<Ref> &refs) const
 {
@@ -162,6 +197,7 @@ void Page::processMenu(QMenu &m, const QList<Ref> &r, bool details)
         connect(m.addAction(glyph("properties"), "Properties"), &QAction::triggered, this, [this, copy] { act::properties(this, copy); });
     }
     m.addSeparator();
+    if (!details) useMenu(m);
     connect(m.addAction(glyph("copy"), "Copy"), &QAction::triggered, this, [this] { table->copyRows(); });
 }
 
@@ -177,9 +213,19 @@ static void enableFor(Table *t, QAction *end, QAction *eff)
     QObject::connect(t, &Table::changed, end, f); f();
 }
 
+static QStringList totals(const Snapshot &s)             // over the columns
+{
+    double disk = 0, net = 0, gpu = 0;
+    for (const Disk &d : s.disks) disk = std::max(disk, d.active);
+    for (const Net &n : s.nets) net += n.rx + n.tx;
+    for (const Gpu &g : s.gpus) gpu = std::max(gpu, g.busy);
+    const auto pc = [](double v) { return QStringLiteral("%1%").arg(qRound(v)); };
+    return {{}, {}, pc(s.cpu), pc(100 * s.memUsed() / std::max(1.0, double(s.mem.value("MemTotal")))), pc(disk), fmtBits(net), pc(gpu)};
+}
+
 ProcessesPage::ProcessesPage(Context *c) : Page("processes", "Processes", "processes", c)
 {
-    table = new Table("processes", useColumns("Name")); table->headings = true; table->setAccessibleName("Processes");
+    table = new Table("processes", useColumns("Name")); table->headings = true; table->fits = true; table->setAccessibleName("Processes");
     fill(table);
     button("Run new task", "new", [this] { act::runDialog(this); });
     auto *end = button("End task", "end", [this] { endChosen(); });
@@ -198,7 +244,6 @@ void ProcessesPage::refresh()
     const Snapshot &s = *c->snap;
     Row heads[3]; const char *names[3] = {"Apps", "Background processes", "System processes"};
     for (int k = 0; k < 3; ++k) { heads[k].key = names[k]; heads[k].rank = k; }
-    double disk = 0, net = 0, gpu = 0;
     for (const App &a : std::as_const(c->apps)) {
         double cpu = 0, mem = 0, d = 0, n = 0, g = 0; bool known = false; QString engine, state; int asleep = 0, saving = 0;
         Row r; r.key = a.key;
@@ -218,7 +263,8 @@ void ProcessesPage::refresh()
         r.icon = a.kind == App::System && !one ? glyph("services") : appIcon(a.icon);
         r.cells << Cell(one ? a.name : QStringLiteral("%1 (%2)").arg(a.name).arg(a.procs.size())) << Cell(state) << useCells(cpu, mem, d, n, g, known) << Cell(engineName(engine)) << Cell(QString::number(a.main), a.main);
         const Proc *mp = c->proc(a.main);
-        r.cells << Cell(mp ? programName(*mp) : QString()) << Cell(mp ? mp->cmd.join(' ').left(300) : QString());
+        r.cells << Cell(mp ? programName(*mp) : QString()) << Cell(mp ? mp->cmd.join(' ').left(300) : QString()) << Cell(QString(a.kind == App::Apps ? "App" : a.kind == App::System ? "System process" : "Background process"));
+        r.cells << powerCells(r.key, cpu, g, d);
         r.data = QVariant::fromValue(ref);
         for (const Win &w : a.wins) {
             Row x; x.key = "win" + w.id; x.icon = glyph("tab"); x.cells << Cell(w.title.isEmpty() ? a.name : w.title) << Cell(w.stuck ? QStringLiteral("Not responding") : QString());
@@ -229,13 +275,9 @@ void ProcessesPage::refresh()
     }
     QList<Row> rows;
     // By name: in groups. By anything else: one list, so whatever is using the most is at the top, as in Windows.
-    if (table->header()->sortIndicatorSection() != 0) for (Row &h : heads) rows += h.kids;
+    if (table->header()->sortIndicatorSection() != 0 || !QSettings().value("group", true).toBool()) for (Row &h : heads) rows += h.kids;
     else for (Row &h : heads) if (!h.kids.isEmpty()) { h.cells << Cell(QStringLiteral("%1 (%2)").arg(h.key).arg(h.kids.size())); rows << h; }
-    for (const Disk &d : s.disks) disk = std::max(disk, d.active);
-    for (const Net &n : s.nets) net += n.rx + n.tx;
-    for (const Gpu &g : s.gpus) gpu = std::max(gpu, g.busy);
-    const auto pc = [](double v) { return QStringLiteral("%1%").arg(qRound(v)); };
-    table->model->setTotals({{}, {}, pc(s.cpu), pc(100 * s.memUsed() / std::max(1.0, double(s.mem.value("MemTotal")))), pc(disk), fmtBits(net), pc(gpu), {}, {}, {}, {}});
+    table->model->setTotals(totals(s));
     table->setRows(rows);
 }
 
@@ -243,7 +285,7 @@ void ProcessesPage::refresh()
 
 UsersPage::UsersPage(Context *c) : Page("users", "Users", "users", c)
 {
-    table = new Table("users", useColumns("User")); fill(table);
+    table = new Table("users", useColumns("User")); table->fits = true; fill(table);
     button("Run new task", "new", [this] { act::runDialog(this); });
     auto *end = button("End task", "end", [this] { endChosen(); });
     enableFor(table, end, nullptr);
@@ -257,13 +299,18 @@ UsersPage::UsersPage(Context *c) : Page("users", "Users", "users", c)
     };
     button("Lock", "lock", [session] { session("lock", "Lock %1's screen?"); });
     button("Sign out", "users", [session] { session("out", "Sign %1 out? Everything they have open closes, and unsaved work is lost."); });
-    connect(table, &Table::menuAsked, this, [this](const QPoint &at) { QMenu m; processMenu(m, refs(), false); if (!m.isEmpty()) m.exec(at); });
+    connect(table, &Table::menuAsked, this, [this](const QPoint &at) { QMenu m; if (refs().isEmpty()) {     // a person, not a process
+        for (auto *a : std::as_const(buttons)) if (a->text() == "Lock" || a->text() == "Sign out") m.addAction(a);
+        connect(m.addAction(glyph("settings"), "Manage user accounts"), &QAction::triggered, this, [this] { if (!QProcess::startDetached("systemsettings", {"kcm_users"})) QMessageBox::information(this, "Users", "System Settings isn't installed."); });
+        m.addSeparator(); useMenu(m);
+        connect(m.addAction(glyph("copy"), "Copy"), &QAction::triggered, this, [this] { table->copyRows(); });
+    } else processMenu(m, refs(), false); m.exec(at); });
 }
 void UsersPage::refresh()
 {
     if (!m_age.isValid() || m_age.elapsed() > 10000) {
         m_age.start(); m_sessions.clear();
-        QProcess p; p.start("loginctl", {"list-sessions", "--output=json", "--no-pager"}); p.waitForFinished(1500);
+        QProcess p; p.start("loginctl", {"list-sessions", "--json=short", "--no-pager"}); p.waitForFinished(1500);
         for (const QJsonValue &v : QJsonDocument::fromJson(p.readAllStandardOutput()).array()) if (v["class"].toString().startsWith("user")) m_sessions[v["user"].toString()] << v["session"].toString();
     }
     const Snapshot &s = *c->snap;
@@ -279,6 +326,7 @@ void UsersPage::refresh()
         r.cells << Cell(QStringLiteral("%1 (%2)").arg(n).arg(r.kids.size())) << Cell(m_sessions.contains(n) ? "Signed in" : "System account") << useCells(u.c, u.m, u.d, u.n, std::min(100.0, u.g), u.k);
         rows << r;
     }
+    table->model->setTotals(totals(s));
     table->setRows(rows);
 }
 
@@ -287,7 +335,8 @@ void UsersPage::refresh()
 DetailsPage::DetailsPage(Context *c) : Page("details", "Details", "details", c)
 {
     table = new Table("details", {{"name", "Name", 230}, {"pid", "PID", 80}, {"status", "Status", 110}, {"user", "User name", 100}, {"cpu", "CPU", 70}, {"time", "CPU time", 90}, {"memory", "Memory", 100}, {"disk", "Disk", 90, false}, {"net", "Network", 90, false}, {"gpu", "GPU", 70},
-        {"vram", "GPU memory", 100, false}, {"engine", "GPU engine", 100, false}, {"threads", "Threads", 75}, {"handles", "Handles", 80, false}, {"priority", "Priority", 110}, {"ppid", "Parent PID", 90, false}, {"service", "Service", 200, false}, {"path", "Program", 260, false}, {"command", "Command line", 420}});
+        {"vram", "GPU memory", 100, false}, {"engine", "GPU engine", 100, false}, {"threads", "Threads", 75}, {"handles", "Handles", 80, false}, {"priority", "Priority", 110}, {"ppid", "Parent PID", 90, false}, {"service", "Service", 200, false}, {"path", "Program", 260, false}, {"command", "Command line", 420},
+        {"about", "Description", 200, false}, {"started", "Started", 150, false}, {"rss", "Memory with shared", 150, false}, {"peak", "Peak memory", 110, false}, {"swap", "Swapped out", 110, false}, {"faults", "Page faults", 110, false}, {"read", "Total read", 100, false}, {"written", "Total written", 110, false}});
     table->setRootIsDecorated(false); fill(table);
     button("Run new task", "new", [this] { act::runDialog(this); });
     auto *end = button("End task", "end", [this] { endChosen(); });
@@ -305,6 +354,12 @@ void DetailsPage::refresh()
 {
     QList<Row> rows;
     static const QHash<QChar, QString> states = {{'R', "Running"}, {'S', "Sleeping"}, {'D', "Waiting for disk"}, {'T', "Suspended"}, {'t', "Being debugged"}, {'Z', "Ended"}, {'I', "Idle"}};
+    // These take an extra look at every process, so only when their columns are showing.
+    const int extra = table->model->columns.size() - 8; auto shown = [&](int i) { return !table->isColumnHidden(extra + i); };
+    const bool status = shown(2) || shown(3) || shown(4), faults = shown(5), io = shown(6) || shown(7);
+    const double now = double(QDateTime::currentMSecsSinceEpoch()) / 1000 - c->snap->uptime, hz = double(::sysconf(_SC_CLK_TCK));
+    auto field = [](const QByteArray &t, const char *k) { const int i = t.indexOf(k); return i < 0 ? -1.0 : t.mid(i + qstrlen(k), 40).simplified().split(' ').value(0).toDouble(); };
+    auto bytes = [](double b) { return Cell(b < 0 ? QStringLiteral("–") : fmtBytes(b), b); };
     for (const Proc &p : c->snap->procs) {
         Row r; r.key = QStringLiteral("p%1.%2").arg(p.pid).arg(p.start);
         const QString n = programName(p);
@@ -312,6 +367,12 @@ void DetailsPage::refresh()
         r.cells = {Cell(n), Cell(QString::number(p.pid), p.pid), Cell(states.value(QLatin1Char(p.state), "Running")), Cell(userName(p.uid)), Cell(fmtPct(p.cpu), p.cpu), Cell(fmtTime(p.cpuTime), p.cpuTime), Cell(fmtBytes(p.mem), p.mem),
                    Cell(p.ioKnown ? fmtRate(p.disk) : "–", p.disk), Cell(fmtBits(p.net), p.net), Cell(fmtPct(p.gpu), p.gpu), Cell(p.vram ? fmtBytes(p.vram) : "–", p.vram), Cell(engineName(p.engine)), Cell(QString::number(p.threads), p.threads),
                    Cell(p.handles ? QString::number(p.handles) : "–", p.handles), Cell(priorityName(p)), Cell(QString::number(p.ppid), p.ppid), Cell(unitOf(p.cgroup)), Cell(p.exe), Cell(p.cmd.join(' ').left(300))};
+        const QString base = QStringLiteral("/proc/%1/").arg(p.pid); const double began = now + double(p.start) / hz;
+        r.cells << Cell(friendlyName(p)) << Cell(QLocale().toString(QDateTime::fromSecsSinceEpoch(qint64(began)), QLocale::ShortFormat), double(p.start));
+        const QByteArray st = status && !p.kernel ? slurp(base + "status") : QByteArray(), rw = io ? slurp(base + "io") : QByteArray();
+        for (const char *k : {"VmRSS:", "VmHWM:", "VmSwap:"}) { const double kb = field(st, k); r.cells << bytes(kb < 0 ? -1 : kb * 1024); }
+        double pf = 0; if (faults) { const QByteArray t = slurp(base + "stat"); const auto f = t.mid(t.lastIndexOf(')') + 2).split(' '); pf = f.value(7).toDouble() + f.value(9).toDouble(); }
+        r.cells << Cell(QLocale().toString(pf, 'f', 0), pf) << bytes(field(rw, "\nread_bytes:")) << bytes(field(rw, "\nwrite_bytes:"));
         r.data = QVariant::fromValue(Ref{Ref::One, {p.pid}, p.pid, {}, n});
         rows << r;
     }
@@ -326,6 +387,13 @@ HistoryPage::HistoryPage(Context *c) : Page("history", "App history", "history",
     m_since = new QLabel; m_since->setWordWrap(true); m_since->setContentsMargins(16, 4, 16, 10); m_since->setObjectName("dim"); v->addWidget(m_since);
     table = new Table("history", {{"name", "Name", 320}, {"cpu", "CPU time", 120}, {"net", "Network", 120}, {"disk", "Disk", 120}, {"gpu", "GPU time", 120}, {"program", "Process name", 200, false}}); table->setRootIsDecorated(false); v->addWidget(table);
     fill(w);
+    connect(table, &Table::menuAsked, this, [this](const QPoint &at) {
+        QMenu m; const QString prog = table->currentIndex().siblingAtColumn(0).data(TableModel::KeyRole).toString();
+        connect(m.addAction(glyph("processes"), "Find it in Processes"), &QAction::triggered, this, [this, prog] { this->c->go("processes", "?" + prog); });
+        connect(m.addAction(glyph("search"), "Search online"), &QAction::triggered, this, [prog] { act::searchOnline(prog); });
+        connect(m.addAction(glyph("copy"), "Copy"), &QAction::triggered, this, [this] { table->copyRows(); });
+        m.exec(at);
+    });
     button("Delete usage history", "delete", [this] {
         if (!this->c->history->writing()) { QMessageBox::information(this, "App history", "The background recorder is keeping this history. Turn it off in Settings first."); return; }
         if (QMessageBox::question(this, "App history", "Delete the usage history for every app?") == QMessageBox::Yes) { this->c->history->clear(); refresh(); }
@@ -355,7 +423,7 @@ StartupPage::StartupPage(Context *c) : Page("startup", "Startup apps", "startup"
 {
     auto *w = new QWidget; auto *v = new QVBoxLayout(w); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(0);
     m_bios = new QLabel; m_bios->setContentsMargins(16, 4, 16, 10); m_bios->setObjectName("dim"); v->addWidget(m_bios);
-    table = new Table("startup", {{"name", "Name", 300}, {"status", "Status", 100}, {"kind", "Type", 180}, {"command", "Command", 460}}); table->setRootIsDecorated(false); v->addWidget(table);
+    table = new Table("startup", {{"name", "Name", 300}, {"status", "Status", 100}, {"running", "Running now", 120}, {"kind", "Type", 180}, {"command", "Command", 460}}); table->setRootIsDecorated(false); v->addWidget(table);
     fill(w);
     auto *on = button("Enable", "check", [this] { change(true); }), *off = button("Disable", "end", [this] { change(false); });
     auto f = [this, on, off] { bool a = false, b = false; for (auto &v : table->chosen()) (v.value<Startup>().enabled ? b : a) = true; on->setEnabled(a); off->setEnabled(b); };
@@ -369,12 +437,19 @@ StartupPage::StartupPage(Context *c) : Page("startup", "Startup apps", "startup"
         m.exec(at);
     });
 }
+static QString serviceName(const QString &id);
 void StartupPage::load()
 {
+    m_age.start();
+    QSet<QString> exes; for (const Proc &p : c->snap->procs) if (p.uid == int(::getuid())) { exes << p.exe.section('/', -1); if (!p.cmd.isEmpty()) exes << p.cmd[0].section('/', -1); }     // some hide their file, but not their command
+    static const QSet<QString> shells{"sh", "bash", "env", "python", "python3", "perl"};      // these say nothing about which program it is
+    auto program = [&](const Startup &s) { const QString n = QProcess::splitCommand(s.command).value(0).section('/', -1); return s.desktop && !n.isEmpty() && !shells.contains(n) && exes.contains(n); };
+    QSet<QString> units; for (const Proc &p : c->snap->procs) if (const QString u = unitOf(p.cgroup); !u.isEmpty()) units << serviceName(u);
     QList<Row> rows;
     for (const Startup &s : startupEntries()) {
         Row r; r.key = (s.desktop ? "d:" : "s:") + s.id; r.icon = s.icon.startsWith('/') ? QIcon(s.icon) : QIcon::fromTheme(s.icon, QIcon::fromTheme("application-x-executable"));
-        r.cells = {Cell(s.name), Cell(s.enabled ? QStringLiteral("Enabled") : QStringLiteral("Disabled")), Cell(s.kind), Cell(s.command)}; r.data = QVariant::fromValue(s); rows << r;
+        r.cells = {Cell(s.name), Cell(s.enabled ? QStringLiteral("Enabled") : QStringLiteral("Disabled")),
+                   Cell(QString(s.id.endsWith(".timer") ? "" : units.contains(s.desktop ? "app-" + s.id.chopped(8) + "@autostart" : serviceName(s.id)) || program(s) ? "Running" : "")), Cell(s.kind), Cell(s.command)}; r.data = QVariant::fromValue(s); rows << r;
     }
     table->setRows(rows);
     Q_EMIT table->changed();
@@ -489,6 +564,8 @@ SettingsPage::SettingsPage(Context *c) : Page("settings", "Settings", "settings"
     tick("above", "Always on top", false);
     tick("minimise", "Minimise when I switch to an app from here", false);
     tick("tray", "Show processor use in the system tray", false);
+    tick("group", "Group Processes by type when they're sorted by name", true);
+    tick("hidemin", "Hide when minimised (it stays in the tray)", false);
     tick("hide", "Keep running in the tray when I close the window", false);
     v->addSpacing(6);
     tick("fullstart", "Ask for my password at start, to show everything", false);

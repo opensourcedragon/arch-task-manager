@@ -57,6 +57,10 @@ Window::Window(const QString &start, bool live)
     connect(new QShortcut(QKeySequence("Ctrl+N"), this), &QShortcut::activated, this, [this] { act::runDialog(this); });
     connect(new QShortcut(QKeySequence("F5"), this), &QShortcut::activated, this, [this] { if (m_sampler) QMetaObject::invokeMethod(m_sampler, [s = m_sampler] { Q_EMIT s->ready(s->take()); }); });
     connect(c.windows, &Windows::showAsked, this, &Window::come);
+    connect(c.windows, &Windows::minimised, this, [this] { if (m_tray && QSettings().value("hidemin").toBool()) hide(); });
+    for (int step : {1, -1}) connect(new QShortcut(QKeySequence(step > 0 ? "Ctrl+Tab" : "Ctrl+Shift+Tab"), this), &QShortcut::activated, this, [this, step] { open(m_pages[(m_pages.indexOf(m_now) + step + m_pages.size()) % m_pages.size()]->id); });
+    for (const auto &[keys, name] : std::initializer_list<std::pair<const char *, const char *>>{{"Alt+N", "Run new task"}, {"Alt+E", "End task"}, {"Alt+V", "Efficiency mode"}})
+        connect(new QShortcut(QKeySequence(keys), this), &QShortcut::activated, this, [this, n = QString(name)] { for (auto *a : std::as_const(m_now->buttons)) if (a->text() == n && a->isEnabled()) return a->trigger(); });
 
     QSettings s;
     m_shut = s.value("narrow").toBool();
@@ -103,6 +107,7 @@ void Window::open(const QString &id, const QString &key)
         if (p->table) p->table->setFocus();
     } else if (!key.isEmpty()) m_search->clear();
     if (c.snap->dt > 0 || !c.snap->procs.isEmpty()) p->refresh();
+    if (key.startsWith('?')) { m_search->setText(key.mid(1)); return; }
     if (!key.isEmpty() && id == "performance") static_cast<PerformancePage *>(p)->open(key);
     if (!key.isEmpty() && p->table) { if (id == "services") p->setProperty("find", key); p->table->choose(key); }
 }
@@ -134,8 +139,8 @@ void Window::applySetting(const QString &k)
     if (k == "speed" && m_sampler) QMetaObject::invokeMethod(m_sampler, [x = m_sampler, ms = s.value("speed", 1000).toInt()] { x->setInterval(ms); });
     if (k == "theme") { const QString t = s.value("theme").toString(); QGuiApplication::styleHints()->setColorScheme(t == "dark" ? Qt::ColorScheme::Dark : t == "light" ? Qt::ColorScheme::Light : Qt::ColorScheme::Unknown); applyTheme(); }
     if (k == "above") c.windows->keepAbove(s.value("above").toBool());
-    if (k == "tray" || k == "hide") {
-        const bool want = s.value("tray").toBool() || s.value("hide").toBool();
+    if (k == "tray" || k == "hide" || k == "hidemin") {
+        const bool want = s.value("tray").toBool() || s.value("hide").toBool() || s.value("hidemin").toBool();
         if (want && !m_tray && QSystemTrayIcon::isSystemTrayAvailable()) {
             m_tray = new QSystemTrayIcon(windowIcon(), this); auto *m = new QMenu(this); connect(m->addAction("Open Task Manager"), &QAction::triggered, this, &Window::come); connect(m->addAction("Exit"), &QAction::triggered, this, [this] { m_quit = true; close(); });
             m_tray->setContextMenu(m); connect(m_tray, &QSystemTrayIcon::activated, this, [this](auto why) { if (why == QSystemTrayIcon::Trigger) { if (isVisible() && !isMinimized()) hide(); else come(); } }); m_tray->show();
@@ -145,7 +150,7 @@ void Window::applySetting(const QString &k)
 void Window::come()
 {
     if (isMinimized()) showNormal(); else show();
-    raise(); activateWindow(); QTimer::singleShot(100, this, [this] { c.windows->raiseSelf(); });
+    raise(); activateWindow(); QTimer::singleShot(100, this, [this] { c.windows->raiseSelf(); if (QSettings().value("above").toBool()) c.windows->keepAbove(true); });     // a window shown again is a new one to KWin
 }
 void Window::small(bool on)
 {
@@ -157,7 +162,7 @@ void Window::small(bool on)
 }
 void Window::narrow()
 {
-    const bool n = m_shut || width() < 860;
+    const bool n = m_shut || width() < 960;
     for (auto *b : std::as_const(m_nav)) b->setToolButtonStyle(n ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
     m_full->setToolButtonStyle(width() < 1000 ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
     m_side->setFixedWidth(n ? 50 : 178);

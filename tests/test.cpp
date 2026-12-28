@@ -20,6 +20,7 @@
 #include <QStackedWidget>
 #include <QStyleHints>
 #include <QSystemTrayIcon>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QtTest>
@@ -152,6 +153,68 @@ private Q_SLOTS:
         click(0); QCOMPARE(names(t).size(), groups); QCOMPARE(t->currentIndex().data(TableModel::KeyRole).toString(), key); QVERIFY(t->isExpanded(t->filter->index(0, 0)));
         w.open("details"); t = w.page("details")->table; h = t->header(); click(4); double top = num(0, 4); for (int i = 1; i < t->filter->rowCount(); ++i) QVERIFY(num(i, 4) <= top); Q_UNUSED(p);
     }
+    // Right-clicks a row with a real event and returns what the menu offers, choosing PATH ("Resource values>Memory>Percents") if given.
+    static QStringList menu(Table *t, const QModelIndex &row, const QString &path = {})
+    {
+        QStringList all; bool chosen = path.isEmpty(); t->scrollTo(row); const QPoint at = t->visualRect(row).center();
+        QTimer::singleShot(150, [&] {
+            auto *m = qobject_cast<QMenu *>(QApplication::activePopupWidget()); if (!m) return;
+            for (auto *a : m->actions()) if (!a->isSeparator()) all << a->text();
+            QMenu *in = m; const QStringList steps = path.split('>', Qt::SkipEmptyParts);
+            for (int i = 0; i < steps.size() && in; ++i) { QMenu *next = nullptr; for (auto *a : in->actions()) if (a->text() == steps[i]) { if (i == steps.size() - 1) { a->trigger(); chosen = true; } else next = a->menu(); break; } in = next; }
+            m->close();
+        });
+        QTest::mouseClick(t->viewport(), Qt::LeftButton, {}, at); QContextMenuEvent e(QContextMenuEvent::Mouse, at, t->viewport()->mapToGlobal(at)); QApplication::sendEvent(t->viewport(), &e);
+        [&] { QVERIFY2(chosen, qPrintable(path + " not in " + all.join('|'))); }(); return all;
+    }
+    static QModelIndex rowOf(Table *t, const QString &key) { const auto l = t->filter->match(t->filter->index(0, 0), TableModel::KeyRole, key, 1, Qt::MatchExactly | Qt::MatchRecursive); return l.value(0); }
+    void menus()
+    {
+        auto *p = run("sleep", {"60"}); Window w("processes", false); w.resize(1300, 700); w.show(); Sampler s; s.take(); QTest::qWait(300); w.feed(s.take()); Table *t = w.page("processes")->table;
+        const QModelIndex first = t->filter->index(0, 0, t->filter->index(0, 0)); QVERIFY(first.siblingAtColumn(3).data().toString().endsWith('B'));
+        const auto offered = menu(t, first, "Resource values>Memory>Percents"); for (const char *x : {"End task", "Efficiency mode", "Set priority", "Expand all", "Collapse all", "Copy", "Properties"}) QVERIFY2(offered.contains(x), x);
+        QVERIFY(t->filter->index(0, 0, t->filter->index(0, 0)).siblingAtColumn(3).data().toString().endsWith('%')); menu(t, t->filter->index(0, 0, t->filter->index(0, 0)), "Resource values>Memory>Values"); QVERIFY(t->filter->index(0, 0, t->filter->index(0, 0)).siblingAtColumn(3).data().toString().endsWith('B'));
+        QPersistentModelIndex parent; for (int i = 0; i < t->filter->rowCount(t->filter->index(0, 0)); ++i) if (const auto x = t->filter->index(i, 0, t->filter->index(0, 0)); t->filter->hasChildren(x)) { parent = x; break; }
+        QVERIFY(parent.isValid()); QVERIFY(!t->isExpanded(parent)); menu(t, t->filter->index(0, 0, t->filter->index(0, 0)), "Expand all"); QVERIFY(t->isExpanded(parent)); menu(t, t->filter->index(0, 0, t->filter->index(0, 0)), "Collapse all"); QVERIFY(!t->isExpanded(parent)); QVERIFY(t->isExpanded(t->filter->index(0, 0)));
+        const int before = t->filter->rowCount(); QSettings().setValue("group", false); w.page("processes")->refresh(); QVERIFY(t->filter->rowCount() > before + 5); QSettings().setValue("group", true); w.page("processes")->refresh(); QCOMPARE(t->filter->rowCount(), before);
+        w.open("users"); t = w.page("users")->table; const auto person = menu(t, rowOf(t, QStringLiteral("u%1").arg(::getuid()))); for (const char *x : {"Lock", "Sign out", "Manage user accounts", "Copy"}) QVERIFY2(person.contains(x), x); QVERIFY(!t->model->totals.isEmpty());
+        { QProcess q; q.start("loginctl", {"show-user", QString::number(::getuid()), "-p", "Display", "--value"}); q.waitForFinished(); if (!q.readAll().trimmed().isEmpty()) QCOMPARE(rowOf(t, QStringLiteral("u%1").arg(::getuid())).siblingAtColumn(1).data().toString(), "Signed in"); }
+        w.open("startup"); if (QProcess::execute("pgrep", {"-f", "^/usr/lib/polkit-kde-authentication-agent-1"}) == 0) { auto *st = w.page("startup")->table; bool on = false; for (int i = 0; i < st->filter->rowCount(); ++i) on |= st->filter->index(i, 0).data().toString().startsWith("PolicyKit") && st->filter->index(i, 2).data().toString() == "Running"; QVERIFY(on); }
+        QVERIFY(menu(w.page("startup")->table, w.page("startup")->table->filter->index(0, 0)).contains("Search online"));
+        w.open("history"); t = w.page("history")->table; Row h; h.key = "sleep"; h.cells << Cell("sleep"); t->setRows({h}); QVERIFY(menu(t, t->filter->index(0, 0), "Find it in Processes").contains("Search online")); QCOMPARE(w.current(), "processes"); QCOMPARE(w.findChild<QLineEdit *>()->text(), "sleep"); Q_UNUSED(p);
+    }
+    void moreColumns()                                   // the optional ones, against a program whose figures are known
+    {
+        const QString f = QDir::homePath() + "/.cache/task-manager-test2"; auto *p = run("python3", {"-c", "import os,sys,time\nx=bytearray(os.urandom(1<<20)*80)\ndel x\nf=open(sys.argv[1],'wb');f.write(os.urandom(8<<20));f.flush();os.fsync(f.fileno());os.unlink(sys.argv[1])\nprint('ok',flush=True)\ntime.sleep(60)", f}); QVERIFY(p->waitForReadyRead(8000));
+        Window w("details", false); w.show(); Table *t = w.page("details")->table; Sampler s; s.take(); auto col = [&](const char *id) { for (int i = 0; i < t->model->columns.size(); ++i) if (t->model->columns[i].id == id) return i; return -1; };
+        for (const char *id : {"about", "started", "rss", "peak", "swap", "faults", "read", "written"}) t->setColumnHidden(col(id), false);
+        w.feed(s.take()); const Target x = target(p); const QModelIndex row = t->filter->mapToSource(rowOf(t, QStringLiteral("p%1.%2").arg(x.pid).arg(x.start))); QVERIFY(row.isValid()); auto num = [&](const char *id) { return t->model->cell(row.siblingAtColumn(col(id))).num; };
+        QVERIFY(num("peak") > 80e6); QVERIFY(num("rss") < num("peak") - 60e6); QVERIFY(num("rss") > 1e6); QVERIFY(num("faults") > 100); QVERIFY2(num("written") >= 8 << 20 && num("written") < 12 << 20, qPrintable(QString::number(num("written")))); QCOMPARE(num("swap"), 0.0);
+        QVERIFY(!t->model->cell(row.siblingAtColumn(col("started"))).text.isEmpty());
+        w.open("processes"); t = w.page("processes")->table; for (const char *id : {"type", "power", "trend"}) t->setColumnHidden(col(id), false); auto *busy = run("sh", {"-c", "while :; do :; done"}); s.take(); QTest::qWait(600); w.feed(s.take()); const Target b = target(busy);
+        const QModelIndex r = t->filter->mapToSource(rowOf(t, QStringLiteral("p%1.%2").arg(b.pid).arg(b.start))), top = r.isValid() ? r : QModelIndex(); if (top.isValid()) { QVERIFY(t->model->cell(top.siblingAtColumn(col("power"))).text != "Very low"); QCOMPARE(t->model->cell(top.siblingAtColumn(col("type"))).text, "Process"); }
+    }
+    void keysAndMouse()
+    {
+        auto *p = run("sleep", {"60"}); Window w("processes", false); w.show(); w.activateWindow(); QVERIFY(QTest::qWaitForWindowActive(&w)); Sampler s; s.take(); QTest::qWait(200); w.feed(s.take());
+        QTest::keyClick(&w, Qt::Key_Tab, Qt::ControlModifier); QCOMPARE(w.current(), "performance"); QTest::keyClick(&w, Qt::Key_Tab, Qt::ControlModifier | Qt::ShiftModifier); QCOMPARE(w.current(), "processes"); QTest::keyClick(&w, Qt::Key_Tab, Qt::ControlModifier | Qt::ShiftModifier); QCOMPARE(w.current(), "settings");
+        for (auto *b : w.findChildren<QToolButton *>()) if (b->property("page") == "performance") { QTest::mouseClick(b, Qt::LeftButton); break; } QCOMPARE(w.current(), "performance");
+        auto *perf = static_cast<PerformancePage *>(w.page("performance")); QAbstractButton *net = nullptr, *gpu = nullptr; for (auto *b : perf->findChildren<QAbstractButton *>()) { if (b->text() == "GPU 0") gpu = b; if (b->text() == "Wi-Fi" || b->text() == "Ethernet") net = b; }
+        auto onGraph = [&](const QString &label, const QStringList &path) { bool did = false; QTimer::singleShot(150, [&] { auto *m = qobject_cast<QMenu *>(QApplication::activePopupWidget()); if (!m) return; QMenu *in = m; for (auto &x : path) for (auto *a : in->actions()) if (a->text() == x) { if (a->menu()) in = a->menu(); else { did = true; m->close(); a->trigger(); } break; } if (!did) m->close(); });
+            for (auto *g : perf->findChildren<Graph *>()) if (g->isVisible() && g->width() > 100 && (label.isEmpty() || g->property("label") == label)) { Q_EMIT g->customContextMenuRequested(QPoint(5, 5)); break; } return did; };
+        if (net) { QTest::mouseClick(net, Qt::LeftButton); QString text; QTimer::singleShot(600, [&] { if (auto *d = QApplication::activeModalWidget()) { if (auto *x = d->findChild<QTableWidget *>()) for (int k = 0; k < x->columnCount(); ++k) for (int i = 0; i < x->rowCount(); ++i) text += x->item(i, k)->text() + '|'; d->close(); } }); QVERIFY(onGraph({}, {"View network details"})); QVERIFY2(text.contains("MB") || text.contains("GB"), qPrintable(text)); }
+        if (gpu) { QTest::mouseClick(gpu, Qt::LeftButton); QVERIFY(onGraph("3D", {"Show in this graph", "Copy"})); bool copy = false; for (auto *g : perf->findChildren<Graph *>()) if (g->isVisible()) { copy |= g->property("label") == "Copy"; QVERIFY(g->property("label") != "3D"); } QVERIFY(copy); }
+        for (auto *g : perf->findChildren<Graph *>()) if (g->isVisible() && g->width() > 100) { QTest::mouseDClick(g, Qt::LeftButton); break; } QVERIFY(w.width() < 500); QTest::keyClick(&w, Qt::Key_Escape); QTRY_VERIFY(w.width() > 600);
+        w.activateWindow(); QVERIFY(QTest::qWaitForWindowActive(&w)); w.open("details"); const Target x = target(p); w.page("details")->table->choose(QStringLiteral("p%1.%2").arg(x.pid).arg(x.start)); QTest::keyClick(&w, Qt::Key_E, Qt::AltModifier); QVERIFY(p->waitForFinished(1500));
+    }
+    void usageColumnsFit()                               // GPU is the last of them, and mustn't be off the edge
+    {
+        for (int width : {1040, 780, 860, 959, 960, 1400}) for (const char *id : {"processes", "users"}) {
+            Window w(id, false); w.resize(width, 700); w.show(); Sampler s; s.take(); w.feed(s.take()); QTest::qWait(100); Table *t = w.page(id)->table; auto *h = t->header();
+            QVERIFY(!t->isColumnHidden(6)); QCOMPARE(t->model->columns[6].id, "gpu"); const int end = h->sectionViewportPosition(6) + h->sectionSize(6);
+            QVERIFY2(end <= t->viewport()->width() && end > t->viewport()->width() - 4, qPrintable(QStringLiteral("%1 at %2: %3 of %4").arg(id).arg(width).arg(end).arg(t->viewport()->width()))); QVERIFY(h->sectionSize(0) >= 180);
+        }
+    }
     void toggling()                                      // as a screen reader does it
     {
         Window w("processes", false); w.show(); Sampler s; s.take(); w.feed(s.take());
@@ -234,7 +297,7 @@ private Q_SLOTS:
         auto tick = [&](const QString &text) { for (auto *x : w.findChildren<QCheckBox *>()) if (x->text() == text) return x->click(); QFAIL("no such box"); };
         QTest::qWait(600); QVERIFY(!above(me)); tick("Always on top"); QTRY_VERIFY(above(me)); QVERIFY(!above(it)); tick("Always on top"); QTRY_VERIFY(!above(me));
         w.c.windows->activate(it); QTRY_VERIFY(!w.isActiveWindow()); w.come(); QTRY_VERIFY(w.isActiveWindow());
-        w.c.used(); QTest::qWait(300); QVERIFY(!shrunk(me)); tick("Minimise when I switch to an app from here"); w.c.used(); QTRY_VERIFY(shrunk(me)); w.come(); QTRY_VERIFY(!shrunk(me));
+        w.c.used(); QTest::qWait(300); QVERIFY(!shrunk(me)); tick("Minimise when I switch to an app from here"); QSignalSpy down(w.c.windows, &Windows::minimised); w.c.used(); QTRY_VERIFY(shrunk(me)); QTRY_COMPARE(down.size(), 1); w.come(); QTRY_VERIFY(!shrunk(me));
         QTRY_VERIFY(names(w.page("processes")->table)[0].startsWith("Apps"));
         ::kill(pid_t(p->processId()), SIGSTOP); w.c.windows->close(it); QTRY_VERIFY_WITH_TIMEOUT(win(p->processId()).stuck, 12000);      // "Not responding"
         ::kill(pid_t(p->processId()), SIGCONT); QVERIFY(p->waitForFinished(5000));
@@ -253,7 +316,7 @@ private Q_SLOTS:
         QTRY_VERIFY(shown());
         Q_EMIT t->activated(QSystemTrayIcon::Trigger); QVERIFY(!w.isVisible()); Q_EMIT t->activated(QSystemTrayIcon::Trigger); QVERIFY(w.isVisible());
         tick("Keep running in the tray when I close the window"); w.close(); QVERIFY(!w.isVisible()); QVERIFY(w.findChild<QSystemTrayIcon *>()); t->contextMenu()->actions()[0]->trigger(); QVERIFY(w.isVisible());
-        tick("Keep running in the tray when I close the window"); tick("Show processor use in the system tray"); QVERIFY(!w.findChild<QSystemTrayIcon *>()); QTRY_VERIFY(!shown());
+        tick("Keep running in the tray when I close the window"); tick("Hide when minimised (it stays in the tray)"); Q_EMIT w.c.windows->minimised(); QVERIFY(!w.isVisible()); w.come(); QVERIFY(w.isVisible()); tick("Hide when minimised (it stays in the tray)"); tick("Show processor use in the system tray"); QVERIFY(!w.findChild<QSystemTrayIcon *>()); QTRY_VERIFY(!shown());
     }
     void shots()
     {

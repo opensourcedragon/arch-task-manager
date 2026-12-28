@@ -42,13 +42,15 @@ protected:
     Row procRow(const Proc &p) const;                    // as on the Processes page
     QList<Cell> useCells(double cpu, double mem, double disk, double net, double gpu, bool diskKnown = true) const;
     QString stateText(const Proc &p) const;
+    QList<Cell> powerCells(const QString &key, double cpu, double gpu, double disk) const;     // an estimate, now and over the last few minutes
+    void useMenu(QMenu &m);                              // values or percentages, open and close all
 };
 
 class ProcessesPage : public Page { Q_OBJECT public: explicit ProcessesPage(Context *c); void refresh() override; void search(const QString &t) override { table->setFilter(t); } };
 class UsersPage : public Page { Q_OBJECT public: explicit UsersPage(Context *c); void refresh() override; void search(const QString &t) override { table->setFilter(t); } private: QHash<QString, QStringList> m_sessions; QElapsedTimer m_age; };
 class DetailsPage : public Page { Q_OBJECT public: explicit DetailsPage(Context *c); void refresh() override; void search(const QString &t) override { table->setFilter(t); } };
 class HistoryPage : public Page { Q_OBJECT public: explicit HistoryPage(Context *c); void refresh() override; void search(const QString &t) override { table->setFilter(t); } private: QLabel *m_since; };
-class StartupPage : public Page { Q_OBJECT public: explicit StartupPage(Context *c); void showEvent(QShowEvent *) override { load(); } void load(); void search(const QString &t) override { table->setFilter(t); } private: void change(bool on); QLabel *m_bios; };
+class StartupPage : public Page { Q_OBJECT public: explicit StartupPage(Context *c); void showEvent(QShowEvent *) override { load(); } void refresh() override { if (!m_age.isValid() || m_age.elapsed() > 10000) load(); } void load(); void search(const QString &t) override { table->setFilter(t); } private: void change(bool on); QLabel *m_bios; QElapsedTimer m_age; };
 class ServicesPage : public Page {
     Q_OBJECT
 public:
@@ -76,5 +78,6 @@ private:
     QStackedWidget *m_cpuStack = nullptr; QList<Graph *> m_cores; int m_kernelTimes = 0;
     QHash<QString, QString> m_fixed; QElapsedTimer m_slow; QHash<QString, QStringList> m_net;
     void slowFacts();
+    void netDetails();
 };
 class SettingsPage : public Page { Q_OBJECT public: explicit SettingsPage(Context *c); Q_SIGNALS: void changed(const QString &key); private: void showEvent(QShowEvent *) override; QCheckBox *m_background = nullptr; };

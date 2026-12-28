@@ -71,12 +71,15 @@ public:
     TableModel *model;
     TableFilter *filter;
     bool headings = false;
+    bool fits = false;                                   // the first column gives way, so the rest can be seen
+    void fit();
 Q_SIGNALS:
     void menuAsked(const QPoint &where);
     void sorted();                                       // a header was clicked
     void changed();                                      // the selection
 protected:
     void keyPressEvent(QKeyEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override { QTreeView::resizeEvent(e); fit(); }
     void drawRow(QPainter *p, const QStyleOptionViewItem &o, const QModelIndex &i) const override;
     void drawBranches(QPainter *p, const QRect &r, const QModelIndex &i) const override;
 private:

@@ -228,13 +228,14 @@ function send() {
 }
 function watch(w) {
     w.captionChanged.connect(send);
+    if (w.pid === %2 && w.normalWindow) w.minimizedChanged.connect(() => { if (w.minimized) callDBus("%1", "/Windows", "local.TaskManager", "shrunk"); });
     if (w.unresponsiveChanged) w.unresponsiveChanged.connect(send);
 }
 workspace.windowList().forEach(watch);
 workspace.windowAdded.connect(w => { watch(w); send(); });
 workspace.windowRemoved.connect(send);
 send();
-)").arg(QDBusConnection::sessionBus().baseService()), "task-manager-watch", false);
+)").arg(QDBusConnection::sessionBus().baseService()).arg(QCoreApplication::applicationPid()), "task-manager-watch", false);
 }
 Windows::~Windows()
 {

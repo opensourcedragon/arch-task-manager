@@ -41,8 +41,10 @@ public:
 public Q_SLOTS:
     Q_SCRIPTABLE void windows(const QString &json);
     Q_SCRIPTABLE void show() { Q_EMIT showAsked(); }
+    Q_SCRIPTABLE void shrunk() { Q_EMIT minimised(); }        // Wayland doesn't tell a window that it was minimised
 Q_SIGNALS:
     void showAsked();
+    void minimised();
 };
 
 // What each app has used, by day, for 30 days. One program writes it at a time; the others read.

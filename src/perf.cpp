@@ -4,7 +4,11 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QClipboard>
+#include <QDialog>
 #include <QDir>
+#include <QFileInfo>
+#include <QLocale>
+#include <QTableWidget>
 #include <QGridLayout>
 #include <QLabel>
 #include <QMenu>
@@ -50,9 +54,11 @@ protected:
 };
 }
 
+static const QList<std::pair<const char *, const char *>> ENGINES{{"gfx", "3D"}, {"compute", "Compute"}, {"dma", "Copy"}, {"dec", "Video decode"}, {"enc", "Video encode"}, {"jpeg", "JPEG decode"}, {"vpe", "Video processing"}};
+
 struct PerformancePage::View {
     QWidget *page; QLabel *title, *sub; QVBoxLayout *lay; QList<Graph *> graphs; Bar *bar = nullptr; Stats *stats; SideItem *side; QColor colour; bool seen = true;
-    QHash<QString, Graph *> engines;
+    QHash<QString, Graph *> engines; Graph *vram = nullptr, *shared = nullptr;
 };
 
 PerformancePage::PerformancePage(Context *c) : Page("performance", "Performance", "performance", c)
@@ -184,6 +190,11 @@ void PerformancePage::tick()
                 for (const char *n : {"Overall use", "Logical processors"}) { auto *x = w->addAction(n); x->setCheckable(true); x->setChecked(m_cpuStack->currentIndex() == i); connect(x, &QAction::triggered, this, [this, i] { cpuMode(i); }); ++i; }
                 auto *k = m.addAction("Show kernel times"); k->setCheckable(true); k->setChecked(m_kernelTimes); connect(k, &QAction::triggered, this, [this](bool on) { m_kernelTimes = on; QSettings().setValue("kernelTimes", on); });
             }
+            if (View *now = m_views.value(m_now); now && !now->engines.key(g).isEmpty()) {
+                auto *w = m.addMenu("Show in this graph"); const QString is = now->engines.key(g);
+                for (const auto &[id, name] : ENGINES) { auto *x = w->addAction(name); x->setCheckable(true); x->setChecked(is == id); x->setEnabled(is == id || !now->engines.contains(id)); connect(x, &QAction::triggered, this, [now, g, is, id = QString(id), name = QString(name)] { if (is == id) return; now->engines.remove(is); now->engines.insert(id, g); g->clear(); g->setLabels(name, "100%"); }); }
+            }
+            if (m_now.startsWith("net-")) connect(m.addAction("View network details"), &QAction::triggered, this, [this] { netDetails(); });
             auto *sm = m.addAction("Graph summary view"); sm->setCheckable(true); sm->setChecked(!m_scroll->isVisible()); connect(sm, &QAction::triggered, this, &PerformancePage::smallAsked);
             connect(m.addAction(glyph("copy"), "Copy"), &QAction::triggered, this, [this] { copy(); });
             m.exec(g->mapToGlobal(at));
@@ -273,11 +284,13 @@ void PerformancePage::tick()
             auto *row = new QWidget; auto *l = new QGridLayout(row); l->setContentsMargins(0, 0, 0, 0); l->setSpacing(10); int k = 0;
             for (const auto &[id, name] : std::initializer_list<std::pair<const char *, const char *>>{{"gfx", "3D"}, {"compute", "Compute"}, {"dec", "Video decode"}, {"enc", "Video encode"}}) { auto *e = graph(v, new Graph(v->colour)); e->setLabels(name, "100%"); l->addWidget(e, 0, k++); v->engines[id] = e; }
             v->lay->insertWidget(v->lay->count() - 1, row, 2);
-            graph(v, new Graph(v->colour), 2);
+            auto *mem = new QWidget; auto *ml = new QHBoxLayout(mem); ml->setContentsMargins(0, 0, 0, 0); ml->setSpacing(10);
+            v->vram = graph(v, new Graph(v->colour)); v->shared = graph(v, new Graph(v->colour)); ml->addWidget(v->vram); ml->addWidget(v->shared); v->lay->insertWidget(v->lay->count() - 1, mem, 2);
         }
         v->graphs[0]->add(g.busy); v->side->graph->add(g.busy);
         for (auto e = v->engines.begin(); e != v->engines.end(); ++e) e.value()->add(std::min(100.0, g.engines.value(e.key()) + (e.key() == "enc" ? g.engines.value("enc_1") : 0)));
-        Graph *m = v->graphs.last(); m->setTop(std::max<double>(1, g.vramTotal)); m->setLabels("Dedicated memory use", fmtBytes(g.vramTotal)); m->add(g.vramUsed);
+        Graph *m = v->vram; v->shared->setTop(std::max<double>(1, g.sharedTotal)); v->shared->setLabels("Shared memory use", fmtBytes(g.sharedTotal)); v->shared->add(g.sharedUsed);
+        m->setTop(std::max<double>(1, g.vramTotal)); m->setLabels("Dedicated memory use", fmtBytes(g.vramTotal)); m->add(g.vramUsed);
         v->sub->setText(g.name); v->side->info = g.name.section("Radeon ", -1).section("GeForce ", -1) + "\n" + pc(g.busy) + (g.temp > 0 ? "  (" + deg(g.temp) + ")" : "");
         QList<Stats::Item> big{{"Use", pc(g.busy)}, {"Dedicated memory", fmtBytes(g.vramUsed) + " / " + fmtBytes(g.vramTotal)}, {"Shared memory", fmtBytes(g.sharedUsed) + " / " + fmtBytes(g.sharedTotal)}, {"Temperature", deg(g.temp)}, {"Speed", QStringLiteral("%1 MHz").arg(qRound(g.mhz))}, {"Power", QStringLiteral("%1 W").arg(g.power, 0, 'f', 0)}};
         if (g.fan >= 0) big << Stats::Item{"Fan", QStringLiteral("%1 rpm").arg(qRound(g.fan))};
@@ -291,3 +304,20 @@ void PerformancePage::tick()
     }
 }
 void PerformancePage::refresh() {}
+void PerformancePage::netDetails()
+{
+    QDialog d(this); d.setWindowTitle("Network details"); d.resize(780, 460); auto *v = new QVBoxLayout(&d);
+    const QStringList rows{"Hardware address", "Network", "Signal", "Link speed", "IPv4 address", "IPv6 address", "Sending", "Receiving", "Sent since start", "Received since start", "Packets sent", "Packets received", "Errors", "Dropped"};
+    const auto &nets = c->snap->nets; auto *t = new QTableWidget(rows.size(), nets.size()); t->setVerticalHeaderLabels(rows); t->setEditTriggers(QAbstractItemView::NoEditTriggers); t->setAccessibleName("Network details");
+    QStringList names;
+    for (int i = 0; i < nets.size(); ++i) {
+        const Net &n = nets[i]; names << n.name; const QString b = "/sys/class/net/" + n.name + "/"; auto num = [&](const char *f) { return slurp(b + "statistics/" + f).trimmed().toDouble(); };
+        QStringList v4, v6; for (const QString &a : m_net.value(n.name)) (a[0] == '4' ? v4 : v6) << a.mid(1);
+        const int sp = slurp(b + "speed").trimmed().toInt(); const QString sig = m_fixed.value("signal" + n.name);
+        const QStringList cells{QString(slurp(b + "address")).trimmed(), m_fixed.value("ssid" + n.name), sig.isEmpty() ? QString() : sig + " dBm", n.wifi ? m_fixed.value("rate" + n.name) : sp > 0 ? QStringLiteral("%1 Mbps").arg(sp) : QString(), v4.join(", "), v6.join(", "), fmtBits(n.tx), fmtBits(n.rx),
+            fmtBytes(num("tx_bytes")), fmtBytes(num("rx_bytes")), QLocale().toString(num("tx_packets"), 'f', 0), QLocale().toString(num("rx_packets"), 'f', 0), QLocale().toString(num("tx_errors") + num("rx_errors"), 'f', 0), QLocale().toString(num("tx_dropped") + num("rx_dropped"), 'f', 0)};
+        for (int k = 0; k < cells.size(); ++k) t->setItem(k, i, new QTableWidgetItem(cells[k].isEmpty() ? QStringLiteral("–") : cells[k]));
+    }
+    t->setHorizontalHeaderLabels(names); t->resizeColumnsToContents(); v->addWidget(t);
+    d.exec();
+}

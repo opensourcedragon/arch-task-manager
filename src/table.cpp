@@ -227,7 +227,7 @@ Table::Table(const QString &name, QList<Column> columns, QWidget *parent) : QTre
         QMenu m;
         for (int i = 1; i < model->columns.size(); ++i) {
             auto *a = m.addAction(model->columns[i].title); a->setCheckable(true); a->setChecked(!isColumnHidden(i));
-            connect(a, &QAction::toggled, this, [this, i](bool on) { setColumnHidden(i, !on); if (on && columnWidth(i) < 20) setColumnWidth(i, model->columns[i].width); });
+            connect(a, &QAction::toggled, this, [this, i](bool on) { setColumnHidden(i, !on); if (on && columnWidth(i) < 20) setColumnWidth(i, model->columns[i].width); fit(); });
         }
         m.exec(h->mapToGlobal(at));
     });
@@ -258,6 +258,14 @@ void Table::setRows(const QList<Row> &rows)
             if (headings && !x.data(TableModel::KeyRole).toString().isEmpty() && !property(("shut/" + x.data(TableModel::KeyRole).toString()).toUtf8()).toBool()) setExpanded(x, true);
         }
     verticalScrollBar()->setValue(y);
+}
+void Table::fit()
+{
+    if (!fits) return;
+    const int full = model->columns[1].width; if (!isColumnHidden(1) && columnWidth(1) < full) setColumnWidth(1, full);
+    int rest = 0; for (int i = 1; i < model->columns.size(); ++i) if (!isColumnHidden(i)) rest += columnWidth(i);
+    if (const int over = rest + 180 - viewport()->width(); over > 0 && !isColumnHidden(1)) { const int was = columnWidth(1), now = std::max(60, was - over); setColumnWidth(1, now); rest -= was - now; }     // then Status
+    setColumnWidth(0, std::max(180, viewport()->width() - rest));
 }
 void Table::setFilter(const QString &t)
 {
