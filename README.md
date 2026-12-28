@@ -1,4 +1,4 @@
-# Task Manager
+# Arch Task Manager
 
 One app that does what Windows Task Manager does. Open it with **Ctrl+Shift+Esc** or from the application menu.
 
@@ -26,3 +26,7 @@ Hold **Ctrl** to stop the lists moving. **Ctrl+F** searches, **Ctrl+N** runs a n
 `./install.sh` builds and installs it for you only; `./install.sh --remove` uninstalls. `tests/run.sh` runs the tests, which only ever act on programs and services they create themselves. The window tests run on an invisible KWin desktop.
 
 Needs Qt 6 (Widgets, Svg, D-Bus) and a C++20 compiler. It's made for KDE Plasma 6 on Wayland, with systemd. Per-app GPU use and the graphics figures were only tried on AMD.
+
+## Licence
+
+MIT: see [LICENSE](LICENSE).
