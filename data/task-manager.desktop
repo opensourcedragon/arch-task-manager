@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Task Manager
+GenericName=System Monitor
+Comment=See and end what's running, and watch the processor, memory, disks, network and graphics
+Exec=@BIN@
+Icon=task-manager
+Categories=Qt;System;Monitor;
+Keywords=processes;end;kill;cpu;ram;memory;gpu;performance;services;startup;taskmgr;
+StartupNotify=true

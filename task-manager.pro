@@ -1,0 +1,9 @@
+TEMPLATE = app
+TARGET = task-manager
+CONFIG += c++20 release warn_on
+QT += widgets svg dbus
+RESOURCES = $$PWD/icons.qrc
+OBJECTS_DIR = build
+MOC_DIR = build
+HEADERS = src/theme.h src/sample.h src/apps.h src/actions.h src/table.h src/graph.h src/pages.h src/window.h
+SOURCES = src/main.cpp src/theme.cpp src/sample.cpp src/helper.cpp src/apps.cpp src/actions.cpp src/table.cpp src/graph.cpp src/perf.cpp src/pages.cpp src/window.cpp
