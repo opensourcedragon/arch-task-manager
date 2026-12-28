@@ -124,6 +124,30 @@ QString unitOf(const QString &cgroup)
     return {};
 }
 
+// The app something belongs to: a terminal's tabs each have a scope of their own inside the terminal's.
+static QString appUnit(const QString &cgroup)
+{
+    for (const QString &part : cgroup.split('/')) if (part.startsWith("app-") && (part.endsWith(".scope") || part.endsWith(".service"))) return part;
+    return unitOf(cgroup);
+}
+
+QString steamGame(const QString &id, const QString &steam)
+{
+    static QHash<QString, QString> known;
+    if (const QString n = known.value(steam + id); !n.isEmpty()) return n;
+    static const QRegularExpression path(QStringLiteral("\"path\"\\s+\"([^\"]+)\"")), name(QStringLiteral("\"name\"\\s+\"([^\"]+)\""));
+    QStringList dirs{steam};
+    for (auto m = path.globalMatch(QString::fromUtf8(slurp(steam + "/steamapps/libraryfolders.vdf"))); m.hasNext();) dirs << m.next().captured(1);
+    for (const QString &d : std::as_const(dirs))
+        if (const auto m = name.match(QString::fromUtf8(slurp(d + "/steamapps/appmanifest_" + id + ".acf"))); m.hasMatch()) return known[steam + id] = m.captured(1);
+    return {};
+}
+static QString steamId(const QString &s)                 // from "steam-app2215430" or "steam_app_2215430"
+{
+    static const QRegularExpression re(QStringLiteral("^steam[-_]app_?(\\d+)$"));
+    return re.match(s).captured(1);
+}
+
 QString prettyUnit(const QString &unit)
 {
     QString u = unit;
@@ -133,6 +157,9 @@ QString prettyUnit(const QString &unit)
     static const QRegularExpression bus(QStringLiteral("^dbus-:[\\d.]+-"));
     u.remove(bus);
     if (u.startsWith("app-")) { u = u.mid(4); u.remove(pid); }
+    if (const QString id = steamId(u); !id.isEmpty()) if (const QString n = steamGame(id); !n.isEmpty()) return n;
+    if (const Desktop *d = findDesktop(u)) return d->name;
+    if (u.startsWith("plasma-")) u = u.mid(7);
     if (const Desktop *d = findDesktop(u)) return d->name;
     return u;
 }
@@ -153,6 +180,7 @@ QList<App> groupApps(const Snapshot &s, const QList<Win> &wins)
             if (!d) d = findDesktop(programName(p));
             a.name = d ? d->name : programName(p);
             a.icon = d ? d->id : programName(p);
+            if (const QString id = steamId(w.app); !id.isEmpty()) if (const QString n = steamGame(id); !n.isEmpty()) { a.name = n; a.icon = "steam_icon_" + id; }
             owner.insert(w.pid, out.size());
             out << a;
         }
@@ -161,7 +189,7 @@ QList<App> groupApps(const Snapshot &s, const QList<Win> &wins)
     auto isApp = [](const QString &unit) { return unit.startsWith("app-") || unit.endsWith(".service"); };
     for (int i = 0; i < s.procs.size(); ++i) {
         const Proc &p = s.procs[i];
-        const QString unit = unitOf(p.cgroup);
+        const QString unit = appUnit(p.cgroup);
         int found = -1;
         for (int pid = p.pid, hops = 0; found < 0 && pid > 1 && hops < 64; ++hops) {   // started by something with a window?
             const auto o = owner.constFind(pid);
@@ -169,7 +197,7 @@ QList<App> groupApps(const Snapshot &s, const QList<Win> &wins)
             if (q == at.cend()) break;
             if (o != owner.cend()) {
                 // ...unless systemd runs it as an app or service of its own
-                if (const QString theirs = unitOf(s.procs[*q].cgroup); theirs == unit || !isApp(unit)) found = *o;
+                if (const QString theirs = appUnit(s.procs[*q].cgroup); theirs == unit || !isApp(unit)) found = *o;
                 break;
             }
             pid = s.procs[*q].ppid;
@@ -191,6 +219,8 @@ QList<App> groupApps(const Snapshot &s, const QList<Win> &wins)
             if (const Desktop *d = findDesktop(programName(s.procs[a.procs[0]]))) { a.name = d->name; a.icon = d->id; }
         } else if (a.kind == App::Background)
             if (const Desktop *d = findDesktop(a.name)) a.icon = d->id;
+    static const QRegularExpression game(QStringLiteral("app-steam-app(\\d+)-"));
+    for (App &a : out) if (const auto m = game.match(a.key); m.hasMatch()) a.icon = "steam_icon_" + m.captured(1);
     return out;
 }
 

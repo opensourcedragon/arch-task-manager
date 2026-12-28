@@ -89,6 +89,19 @@ private Q_SLOTS:
             QCOMPARE(i.pixelColor(i.width() - 40, i.height() - 40).lightness() > 128, QByteArray(t) == "light");
         }
     }
+    void namesInSteam()
+    {
+        QTemporaryDir d; QDir().mkpath(d.path() + "/steamapps"); QDir().mkpath(d.path() + "/other/steamapps"); auto put = [&](const QString &f, const QByteArray &b) { QFile x(d.path() + f); QVERIFY(x.open(QIODevice::WriteOnly)); x.write(b); };
+        put("/steamapps/libraryfolders.vdf", "\"libraryfolders\"\n{\n\"1\"\n{\n\t\"path\"\t\t\"" + d.path().toUtf8() + "/other\"\n}\n}"); put("/other/steamapps/appmanifest_77.acf", "\"AppState\"\n{\n\t\"appid\"\t\t\"77\"\n\t\"name\"\t\t\"Zed's Game\"\n}");
+        QCOMPARE(steamGame("77", d.path()), "Zed's Game"); QCOMPARE(steamGame("78", d.path()), QString());
+    }
+    void terminalTabs()                                  // are part of the terminal, with or without its window
+    {
+        Snapshot s; auto add = [&](int pid, int ppid, const char *name, const QString &cg) { Proc p; p.pid = pid; p.ppid = ppid; p.comm = name; p.exe = QStringLiteral("/bin/") + name; p.cgroup = cg; p.start = pid; s.procs << p; };
+        const QString c = "/user.slice/u/app.slice/app-zzterm.slice/app-zzterm-10.scope"; add(10, 1, "zzterm", c + "/main.scope"); add(11, 10, "fish", c + "/tab(11).scope"); add(12, 11, "vim", c + "/tab(11).scope");
+        for (const QList<Win> &w : {QList<Win>{}, QList<Win>{{10, "a", "T", "zzterm", false}}}) { const auto g = groupApps(s, w); QCOMPARE(g.size(), 1); QCOMPARE(g[0].name, "zzterm"); QCOMPARE(g[0].procs.size(), 3); }
+        QCOMPARE(prettyUnit("plasma-zzthing.service"), "zzthing");
+    }
     void endPolitely() { auto *p = run("sleep", {"60"}); act::end(nullptr, {target(p)}); QVERIFY(p->waitForFinished(1500)); QCOMPARE(p->exitCode(), int(SIGTERM)); }
     void endStubborn()                                   // ignores being asked: forced after 3 seconds
     {

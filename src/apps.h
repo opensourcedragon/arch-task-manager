@@ -1,5 +1,6 @@
 // Turns processes into apps: names, icons, windows, groups, and how much each has used over time.
 #pragma once
+#include <QDir>
 #include "sample.h"
 #include <QDate>
 #include <QIcon>
@@ -11,6 +12,7 @@ QString programName(const Proc &p);                           // "firefox", "hol
 QString friendlyName(const Proc &p);
 QIcon appIcon(const QString &name);
 QString unitOf(const QString &cgroup);                        // the systemd service or scope it runs in
+QString steamGame(const QString &id, const QString &steam = QDir::homePath() + "/.local/share/Steam");     // its name, or nothing
 QString prettyUnit(const QString &unit);
 
 struct Win { int pid = 0; QString id, title, app; bool stuck = false; };
