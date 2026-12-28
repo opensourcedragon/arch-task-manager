@@ -48,7 +48,7 @@ Window::Window(const QString &start, bool live)
     for (Page *p : std::as_const(m_pages)) {
         if (p == settings) nav->addStretch();
         auto *b = new QToolButton; b->setIcon(glyph(p->icon)); b->setText("  " + p->title); b->setToolTip(p->title); b->setAccessibleName(p->title); b->setCheckable(true); b->setAutoExclusive(true); b->setProperty("page", p->id); b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        connect(b, &QToolButton::clicked, this, [this, p] { open(p->id); });
+        connect(b, &QToolButton::toggled, this, [this, p](bool on) { if (on && m_now != p) open(p->id); });
         nav->addWidget(b); m_nav << b; m_stack->addWidget(p);
         auto *s = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key(Qt::Key_1 + n++)), this); connect(s, &QShortcut::activated, this, [this, p] { open(p->id); });
         if (p->table) connect(new QShortcut(QKeySequence::Delete, p->table, nullptr, nullptr, Qt::WidgetShortcut), &QShortcut::activated, p, [p] { for (auto *a : p->buttons) if (a->text() == "End task" && a->isEnabled()) a->trigger(); });
@@ -103,6 +103,7 @@ void Window::open(const QString &id, const QString &key)
         if (p->table) p->table->setFocus();
     } else if (!key.isEmpty()) m_search->clear();
     if (c.snap->dt > 0 || !c.snap->procs.isEmpty()) p->refresh();
+    if (!key.isEmpty() && id == "performance") static_cast<PerformancePage *>(p)->open(key);
     if (!key.isEmpty() && p->table) { if (id == "services") p->setProperty("find", key); p->table->choose(key); }
 }
 void Window::feed(const Snap &s)

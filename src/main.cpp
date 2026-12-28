@@ -32,7 +32,8 @@ int main(int argc, char **argv)
     QObject::connect(app.styleHints(), &QStyleHints::colorSchemeChanged, &app, [] { applyTheme(); });
     QCommandLineParser cl; cl.addHelpOption();
     const QCommandLineOption page("page", "Open on this page: processes, performance, history, startup, users, details, services or settings.", "name");
-    cl.addOption(page); cl.process(app);
+    const QCommandLineOption show("graph", "Open on this graph: cpu, memory, disk, net or gpu.", "name");
+    cl.addOption(page); cl.addOption(show); cl.process(app);
 
     auto bus = QDBusConnection::sessionBus();
     if (bus.isConnected() && !bus.registerService("local.TaskManager")) {     // already open: bring that one forward
@@ -41,5 +42,6 @@ int main(int argc, char **argv)
     }
     Window w(cl.value(page));
     w.show();
+    if (cl.isSet(show)) QTimer::singleShot(1500, &w, [&] { w.open("performance", cl.value(show)); });
     return app.exec();
 }

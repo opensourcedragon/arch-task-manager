@@ -74,7 +74,7 @@ PerformancePage::View *PerformancePage::view(const QString &key, const QString &
     top->addWidget(v->title); top->addStretch(); top->addWidget(v->sub); v->lay->addLayout(top);
     v->stats = new Stats; v->lay->addWidget(v->stats);
     v->side = new SideItem(title, colour);
-    connect(v->side, &QAbstractButton::clicked, this, [this, key] { open(key); });
+    connect(v->side, &QAbstractButton::toggled, this, [this, key](bool on) { if (on && m_now != key) open(key); });     // toggled: screen readers don't click
     m_views.insert(key, v); m_stack->addWidget(v->page);
     // Processor, memory, disks, networks, graphics: in that order.
     auto rank = [](const QString &k) { return k == "cpu" ? 0 : k == "memory" ? 1 : k.startsWith("disk") ? 2 : k.startsWith("net") ? 3 : 4; };
@@ -86,6 +86,7 @@ PerformancePage::View *PerformancePage::view(const QString &key, const QString &
 void PerformancePage::open(const QString &key)
 {
     View *v = m_views.value(key);
+    if (!v) for (const QString &k : std::as_const(m_order)) if (k.startsWith(key + '-')) { v = m_views[k]; return open(k); }     // "gpu": the first one
     if (!v) return;
     m_now = key; v->side->setChecked(true); m_stack->setCurrentWidget(v->page);
 }

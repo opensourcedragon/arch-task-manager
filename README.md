@@ -13,6 +13,8 @@ One app that does what Windows Task Manager does. Open it with **Ctrl+Shift+Esc*
 | Services | Start, stop, restart, and read the logs |
 | Settings | Start page, update speed, colours, always on top, tray |
 
+Click a column heading to put whatever is using the most at the top, and again to turn it round. On Processes, **Name** brings the groups back.
+
 Hold **Ctrl** to stop the lists moving. **Ctrl+F** searches, **Ctrl+N** runs a new task, **Delete** ends the selected one, **F5** updates now.
 
 ## Limits

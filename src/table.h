@@ -73,6 +73,7 @@ public:
     bool headings = false;
 Q_SIGNALS:
     void menuAsked(const QPoint &where);
+    void sorted();                                       // a header was clicked
     void changed();                                      // the selection
 protected:
     void keyPressEvent(QKeyEvent *e) override;

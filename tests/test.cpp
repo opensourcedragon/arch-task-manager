@@ -17,6 +17,7 @@
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QStyleHints>
 #include <QSystemTrayIcon>
 #include <QTemporaryDir>
@@ -131,6 +132,34 @@ private Q_SLOTS:
         for (auto *a : w.page("details")->buttons) if (a->text() == "End task") { QVERIFY(a->isEnabled()); a->trigger(); } QVERIFY(p->waitForFinished(1500));
         QTest::qWait(100); w.feed(s.take()); QVERIFY(!names(t).contains(key));
     }
+    void headerClicks()                                  // with the mouse, on every usage column
+    {
+        {                                                // a column layout saved while clicking was broken must not break it again
+            Window old("processes", false); for (const char *id : {"processes", "details"}) old.page(id)->table->header()->setSectionsClickable(false);
+        }
+        auto *p = run("sh", {"-c", "while :; do :; done"}); Window w("processes", false); w.resize(1300, 700); w.show(); Sampler s; s.take(); QTest::qWait(500); w.feed(s.take());
+        Table *t = w.page("processes")->table; auto *h = t->header(); auto click = [&](int c) { QTest::mouseClick(h->viewport(), Qt::LeftButton, {}, QPoint(h->sectionViewportPosition(c) + h->sectionSize(c) / 2, h->height() / 2)); };
+        auto num = [&](int row, int c) { return t->model->cell(t->filter->mapToSource(t->filter->index(row, c))).num; };
+        const auto grouped = names(t); QVERIFY(grouped[0].startsWith("Background") || grouped[0].startsWith("Apps")); const int groups = grouped.size();
+        for (int c = 2; c <= 6; ++c) {                   // processor, memory, disk, network, graphics
+            click(c); const int n = t->filter->rowCount(); QVERIFY2(n > 10, qPrintable(QStringLiteral("column %1: %2 rows, model %3, sorted by %4: %5").arg(c).arg(n).arg(t->model->rowCount()).arg(h->sortIndicatorSection()).arg(names(t).join("; ")))); QCOMPARE(h->sortIndicatorOrder(), Qt::DescendingOrder);
+            for (int i = 1; i < n; ++i) QVERIFY2(num(i - 1, c) >= num(i, c), qPrintable(QStringLiteral("column %1 row %2").arg(c).arg(i)));
+            QTest::qWait(150); w.feed(s.take()); for (int i = 1; i < t->filter->rowCount(); ++i) QVERIFY(num(i - 1, c) >= num(i, c));      // and stays so
+            click(c); QCOMPARE(h->sortIndicatorOrder(), Qt::AscendingOrder); for (int i = 1; i < n; ++i) QVERIFY(num(i - 1, c) <= num(i, c));
+        }
+        click(2); QVERIFY(num(0, 2) > 2); t->selectionModel()->setCurrentIndex(t->filter->index(3, 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows); const QString key = t->currentIndex().data(TableModel::KeyRole).toString();
+        click(3); QCOMPARE(t->currentIndex().data(TableModel::KeyRole).toString(), key); QCOMPARE(t->selectionModel()->selectedRows().size(), 1);
+        click(0); QCOMPARE(names(t).size(), groups); QCOMPARE(t->currentIndex().data(TableModel::KeyRole).toString(), key); QVERIFY(t->isExpanded(t->filter->index(0, 0)));
+        w.open("details"); t = w.page("details")->table; h = t->header(); click(4); double top = num(0, 4); for (int i = 1; i < t->filter->rowCount(); ++i) QVERIFY(num(i, 4) <= top); Q_UNUSED(p);
+    }
+    void toggling()                                      // as a screen reader does it
+    {
+        Window w("processes", false); w.show(); Sampler s; s.take(); w.feed(s.take());
+        for (auto *b : w.findChildren<QToolButton *>()) if (b->property("page") == "performance") { b->setChecked(true); break; }     // the toolbar's own buttons are replaced now
+        QCOMPARE(w.current(), "performance"); auto *st = w.page("performance")->findChild<QStackedWidget *>(); auto *was = st->currentWidget();
+        for (auto *b : w.page("performance")->findChildren<QAbstractButton *>()) if (b->text() == "Memory") b->setChecked(true);
+        QVERIFY(st->currentWidget() != was); w.open("performance", "cpu"); QCOMPARE(st->currentWidget(), was); w.open("performance", "disk"); QVERIFY(st->currentWidget() != was);
+    }
     void searching()
     {
         auto *p = run("sleep", {"61.25"}); Window w("processes", false); w.show(); Sampler s; w.feed(s.take()); Table *t = w.page("processes")->table; QCOMPARE(names(t).size(), 2);     // no windows here, so no Apps heading
@@ -233,6 +262,7 @@ private Q_SLOTS:
         const Snap first = s.take(); QList<Win> wins; for (auto &p : first->procs) if (QStringList{"konsole", "spotify"}.contains(p.comm) && wins.size() < 2) wins << Win{p.pid, "x" + QString::number(p.pid), p.comm + " window", p.comm, false}; w.c.windows->list = wins;
         w.feed(first); for (int i = 0; i < 40; ++i) { QTest::qWait(i > 36 ? 700 : 100); w.feed(s.take()); }
         for (const char *p : {"processes", "history", "startup", "users", "details", "services", "settings"}) { w.open(p); QTest::qWait(QByteArray(p) == "services" ? 1500 : 250); w.grab().save(d + "/" + p + ".png"); }
+        { auto *t = w.page("processes")->table; w.open("processes"); t->header()->setSortIndicator(3, Qt::DescendingOrder); w.page("processes")->refresh(); QTest::qWait(150); w.grab().save(d + "/sorted.png"); t->header()->setSortIndicator(0, Qt::AscendingOrder); }
         w.open("performance"); auto *perf = static_cast<PerformancePage *>(w.page("performance")); QStringList keys{"cpu", "memory"}; for (auto &x : s.take()->disks) keys << "disk-" + x.name; for (auto &x : w.c.snap->nets) keys << "net-" + x.name; for (auto &x : w.c.snap->gpus) keys << "gpu-" + x.pci;
         for (auto &k : keys) { perf->open(k); QTest::qWait(100); w.grab().save(d + "/perf-" + QString(k).replace(':', '_') + ".png"); }
         perf->open("cpu"); Q_EMIT perf->smallAsked(); QTest::qWait(150); w.grab().save(d + "/small.png"); Q_EMIT perf->smallAsked();

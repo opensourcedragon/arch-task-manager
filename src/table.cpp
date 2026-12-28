@@ -1,4 +1,5 @@
 #include "table.h"
+#include <functional>
 #include "theme.h"
 #include <QApplication>
 #include <QClipboard>
@@ -177,7 +178,7 @@ protected:
         if (right) { QFont f = font(); f.setPointSizeF(f.pointSizeF() * 1.25); p->setFont(f); p->setPen(th().text); p->drawText(t, Qt::AlignRight | Qt::AlignTop, total); p->setFont(font()); }
         p->setPen(right ? th().dim : th().text);
         p->drawText(t, (right ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignBottom, p->fontMetrics().elidedText(title, Qt::ElideRight, t.width()));
-        if (isSortIndicatorShown() && sortIndicatorSection() == s) glyph("down").paint(p, QRect(right ? r.left() + 5 : r.right() - 17, r.bottom() - 18, 11, 11));
+        if (isSortIndicatorShown() && sortIndicatorSection() == s) glyph(sortIndicatorOrder() == Qt::DescendingOrder ? "down" : "rise").paint(p, QRect(right ? r.left() + 5 : r.right() - 17, r.bottom() - 18, 11, 11));
         p->restore();
     }
 };
@@ -207,14 +208,20 @@ Table::Table(const QString &name, QList<Column> columns, QWidget *parent) : QTre
     for (int i = 0; i < model->columns.size(); ++i) { setColumnWidth(i, model->columns[i].width); setColumnHidden(i, !model->columns[i].shown); }
     h->setSortIndicator(s.value("sort/" + m_name).toInt(), s.value("sortDown/" + m_name).toBool() ? Qt::DescendingOrder : Qt::AscendingOrder);
     if (s.value("columns/" + m_name + "/count").toInt() == model->columns.size()) h->restoreState(s.value("columns/" + m_name + "/state").toByteArray());
+    h->setSectionsClickable(true); h->setSectionsMovable(true); h->setSortIndicatorShown(true);      // last: setHeader() and restoreState() can both turn these off
     connect(h, &QHeaderView::sortIndicatorChanged, this, [this](int c, Qt::SortOrder o) { filter->sort(c, o); });
-    // First click on a number shows the biggest at the top, as in Windows.
-    connect(h, &QHeaderView::sectionClicked, this, [this, h, last = -1](int c) mutable {
-        if (c != last && model->rowCount()) {
-            const QModelIndex top = model->index(0, 0), any = headings && model->rowCount(top) ? model->index(0, c, top) : model->index(0, c);
-            if (model->cell(any).isNum) h->setSortIndicator(c, Qt::DescendingOrder);
-        }
+    // First click on a number shows the biggest at the top, as in Windows; clicking again turns it round.
+    connect(h, &QHeaderView::sectionClicked, this, [this, h, last = h->sortIndicatorSection(), order = h->sortIndicatorOrder()](int c) mutable {
+        std::function<bool(const QModelIndex &)> number = [&](const QModelIndex &up) {
+            for (int i = 0; i < model->rowCount(up); ++i) { const QModelIndex x = model->index(i, 0, up); if (model->cell(x.siblingAtColumn(c)).isNum || number(x)) return true; }
+            return false;
+        };
+        if (c == last) order = order == Qt::AscendingOrder ? Qt::DescendingOrder : Qt::AscendingOrder;
+        else order = number({}) ? Qt::DescendingOrder : Qt::AscendingOrder;
         last = c;
+        h->setSortIndicator(c, order);
+        Q_EMIT sorted();
+        verticalScrollBar()->setValue(0);
     });
     connect(h, &QWidget::customContextMenuRequested, this, [this, h](const QPoint &at) {
         QMenu m;
@@ -246,6 +253,7 @@ void Table::setRows(const QList<Row> &rows)
     if (headings || !filter->text.isEmpty())
         for (int i = 0; i < filter->rowCount(); ++i) {
             const QModelIndex x = filter->index(i, 0);
+            if (headings && x.data(TableModel::RankRole).toInt() < 0) continue;      // one mixed list
             if (headings) setFirstColumnSpanned(i, {}, true);
             if (headings && !x.data(TableModel::KeyRole).toString().isEmpty() && !property(("shut/" + x.data(TableModel::KeyRole).toString()).toUtf8()).toBool()) setExpanded(x, true);
         }
@@ -256,7 +264,7 @@ void Table::setFilter(const QString &t)
     filter->text = t.trimmed();
     filter->refilter();
     filter->sort(header()->sortIndicatorSection(), header()->sortIndicatorOrder());
-    if (headings) for (int i = 0; i < filter->rowCount(); ++i) { setFirstColumnSpanned(i, {}, true); setExpanded(filter->index(i, 0), true); }
+    if (headings) for (int i = 0; i < filter->rowCount(); ++i) if (filter->index(i, 0).data(TableModel::RankRole).toInt() >= 0) { setFirstColumnSpanned(i, {}, true); setExpanded(filter->index(i, 0), true); }
 }
 QList<QVariant> Table::chosen() const
 {

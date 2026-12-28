@@ -185,6 +185,11 @@ ProcessesPage::ProcessesPage(Context *c) : Page("processes", "Processes", "proce
     auto *end = button("End task", "end", [this] { endChosen(); });
     auto *eff = button("Efficiency mode", "leaf", [this] { efficiencyChosen(); });
     enableFor(table, end, eff);
+    connect(table, &Table::sorted, this, [this] {        // the rows move in or out of their groups, so choose the same one again
+        const QString was = table->chosen().isEmpty() ? QString() : table->currentIndex().siblingAtColumn(0).data(TableModel::KeyRole).toString();
+        refresh();
+        if (!was.isEmpty()) table->choose(was);
+    });
     connect(table, &Table::menuAsked, this, [this](const QPoint &at) { QMenu m; processMenu(m, refs(), false); if (!m.isEmpty()) m.exec(at); });
     connect(table, &QTreeView::doubleClicked, this, [this](const QModelIndex &i) { if (const Ref r = i.data(TableModel::DataRole).value<Ref>(); r.kind == Ref::Window) { this->c->windows->activate(r.window); if (this->c->used) this->c->used(); } });
 }
@@ -223,7 +228,9 @@ void ProcessesPage::refresh()
         heads[a.kind].kids << r;
     }
     QList<Row> rows;
-    for (Row &h : heads) if (!h.kids.isEmpty()) { h.cells << Cell(QStringLiteral("%1 (%2)").arg(h.key).arg(h.kids.size())); rows << h; }
+    // By name: in groups. By anything else: one list, so whatever is using the most is at the top, as in Windows.
+    if (table->header()->sortIndicatorSection() != 0) for (Row &h : heads) rows += h.kids;
+    else for (Row &h : heads) if (!h.kids.isEmpty()) { h.cells << Cell(QStringLiteral("%1 (%2)").arg(h.key).arg(h.kids.size())); rows << h; }
     for (const Disk &d : s.disks) disk = std::max(disk, d.active);
     for (const Net &n : s.nets) net += n.rx + n.tx;
     for (const Gpu &g : s.gpus) gpu = std::max(gpu, g.busy);
